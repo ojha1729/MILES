@@ -1,0 +1,512 @@
+---
+title: "Metabolite-Pathway-Associations"
+output: html_document
+date: "2025-03-26"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, echo=FALSE, message=FALSE, warning=FALSE}
+library(dplyr)
+library(readxl)
+library(data.table)
+library(ggplot2)
+library(gridExtra)
+library(reshape2)
+library(ggrepel)
+
+library(httr)
+library(stringi)
+library( scales )
+
+library(rvest)
+library(xml2)
+
+library(paletteer)
+library(RColorBrewer)
+```
+
+```{r, include = FALSE}
+path = "/storage/coda1/p-ssinha338/0/oabhishek3/MILES/"
+meta_data = read.csv(paste0(path,"batch_corrected/rna_seq_processed/bmac_meta_data.csv"))
+cell_types = unique(meta_data$celltype)
+
+path2 = paste0(path,"paper_related_plots/final_plots_v2/met_pathway/")
+```
+
+
+## Figure 3A: Biological Processes
+
+Note that the projections of the REVIGO tool is random every time. I haven't fixed a random seed while running the REVIGO tool. This means the location of the bubbles in the plots will look different than the one in the paper.
+
+```{r}
+# Running the REVIGO tool for biological processes
+
+userData = read_excel(paste0(path,"paper_related_plots/metabolite_pathway_associations/hub_genes_biological.xlsx"))
+userData = userData %>% select(c(id,pValue)) %>% rename(pvalue = pValue)
+userData = userData %>% filter(pvalue <= 0.005)
+userData <- paste(capture.output(write.table(userData, quote = FALSE, col.names = FALSE, row.names = FALSE)),collapse = "\n")
+
+# fileName = "example.txt"
+# userData <- readChar(fileName,file.info(fileName)$size)
+# Submit job to Revigo
+httr::POST(
+  url = "http://revigo.irb.hr/StartJob",
+  body = list(
+    cutoff = "0.7",
+    valueType = "pvalue",
+    speciesTaxon = "0",
+    measure = "SIMREL",
+    goList = userData
+  ),
+  # application/x-www-form-urlencoded
+  encode = "form"
+) -> res
+
+dat <- httr::content(res, encoding = "UTF-8")
+# fix when httr::content automatically converts json to list
+if(typeof(dat)!="list")
+{
+  jobid <- jsonlite::fromJSON(dat,bigint_as_char=TRUE)$jobid
+} else {
+  jobid <- dat$jobid
+}
+
+# Check job status
+running <- "1"
+while (running != "0" ) {
+  httr::GET(
+    url = "http://revigo.irb.hr/QueryJob",
+    query = list( jobid = jobid, type="jstatus" )
+  ) -> res2
+  dat2 <- httr::content(res2, encoding = "UTF-8")
+  # fix when httr::content automatically converts json to list
+  if(typeof(dat2)!="list")
+  {
+    running <- jsonlite::fromJSON(dat2)$running
+  } else {
+    running <- dat2$running
+  }
+  Sys.sleep(1)
+}
+
+# Fetch results
+httr::GET(
+  url = "http://revigo.irb.hr/QueryJob",
+  query = list(
+    jobid = jobid, 
+    namespace = "1",
+    type = "Scatterplot"
+  )
+) -> res3
+
+dat3 <- httr::content(res3, encoding = "UTF-8")
+
+# Write results to a file
+dat3 <- stri_replace_all_fixed(dat3, "\r", "")
+
+```
+
+Next, we plot the results.
+
+```{r}
+one.data <- read.table(text = dat3, header = TRUE, sep = "\t", quote = "\"")
+
+one.data = one.data %>% rename(plot_X = PC_0, plot_Y = PC_1,log_size = LogSize, frequency = Frequency,
+                               value = Value,uniqueness = Uniqueness,dispensability = Dispensability,term_ID = TermID)
+one.data <- one.data [(one.data$plot_X != "null" & one.data$plot_Y != "null"), ];
+one.data$plot_X <- as.numeric( as.character(one.data$plot_X) );
+one.data$plot_Y <- as.numeric( as.character(one.data$plot_Y) );
+one.data$log_size <- as.numeric( as.character(one.data$log_size) );
+one.data$value <- as.numeric( as.character(one.data$value) );
+one.data$frequency <- as.numeric( as.character(one.data$frequency) );
+one.data$uniqueness <- as.numeric( as.character(one.data$uniqueness) );
+one.data$dispensability <- as.numeric( as.character(one.data$dispensability) )
+
+## add cell-type information
+df = read_excel(paste0(path,"paper_related_plots/metabolite_pathway_associations/hub_genes_biological.xlsx")) %>% filter(pValue <= 0.005)
+df = df %>% select(c(id,ct))
+colnames(df) = c("term_ID","CT")
+one.data = merge(one.data,df,by = "term_ID")
+
+# zymogen activation doesn't have small enough p-value but we add it forecefully 
+zymogen_row = one.data %>% filter(term_ID =="GO:0031638")
+one.data = one.data %>% filter(value <= log10(0.00025)) %>% add_row(zymogen_row)
+
+
+
+{p1 <- ggplot( data = one.data );
+p1 <- p1 + geom_point( aes( plot_X, plot_Y,  size = -value, colour = CT), alpha = I(0.8) );
+  
+p1 <- p1 + geom_point( aes(plot_X, plot_Y, size = -value), shape = 21, fill = "transparent", colour = I (alpha ("black", 0.8) ));
+p1 <- p1 + scale_size( range=c(5, 30)); 
+ex <- one.data [ one.data$dispensability < 0.15, ];
+
+# comment the next line if no text is needed on plots
+p1 <- p1 + geom_text_repel( data = ex, aes(plot_X, plot_Y, label = Name), colour = I(alpha("black", 0.85)), size = 3 );
+  
+one.x_range = max(one.data$plot_X) - min(one.data$plot_X);
+one.y_range = max(one.data$plot_Y) - min(one.data$plot_Y);
+p1 <- p1 + xlim(min(one.data$plot_X)-one.x_range/10,max(one.data$plot_X)+one.x_range/10);
+p1 <- p1 + ylim(min(one.data$plot_Y)-one.y_range/10,max(one.data$plot_Y)+one.y_range/10);
+p1 = p1+ scale_color_brewer(palette = "Set2")
+p1 = p1+theme_classic() + xlab("") + ylab("")
+p1 <- p1 + theme(legend.key = element_blank(),
+                 # legend.position = "none",# uncomment the line to remove legends
+                 axis.ticks = element_blank(),
+                 axis.text = element_blank(),
+                 panel.border = element_rect(colour = "black", fill=NA, linewidth = 1))
+
+}
+
+ggsave(p1,filename = paste0(path2,"biologial_revigo_for_illustrator.png"),width = 8,height = 6, dpi=1000)
+```
+
+
+## Figure 3B: Molecular Functions
+
+We run the REVIGO tool for the molecular functions.
+
+```{r}
+userData = read_excel(paste0(path,"paper_related_plots/metabolite_pathway_associations/hub_genes_molecular.xlsx"))
+userData = userData %>% select(c(id,pValue)) %>% rename(pvalue = pValue)
+userData = userData %>% filter(pvalue <= 0.005)
+userData <- paste(capture.output(write.table(userData, quote = FALSE, col.names = FALSE, row.names = FALSE)),collapse = "\n")
+
+# fileName = "example.txt"
+# userData <- readChar(fileName,file.info(fileName)$size)
+# Submit job to Revigo
+httr::POST(
+  url = "http://revigo.irb.hr/StartJob",
+  body = list(
+    cutoff = "0.7",
+    valueType = "pvalue",
+    speciesTaxon = "0",
+    measure = "SIMREL",
+    goList = userData
+  ),
+  # application/x-www-form-urlencoded
+  encode = "form"
+) -> res
+
+dat <- httr::content(res, encoding = "UTF-8")
+# fix when httr::content automatically converts json to list
+if(typeof(dat)!="list")
+{
+  jobid <- jsonlite::fromJSON(dat,bigint_as_char=TRUE)$jobid
+} else {
+  jobid <- dat$jobid
+}
+
+# Check job status
+running <- "1"
+while (running != "0" ) {
+  httr::GET(
+    url = "http://revigo.irb.hr/QueryJob",
+    query = list( jobid = jobid, type="jstatus" )
+  ) -> res2
+  dat2 <- httr::content(res2, encoding = "UTF-8")
+  # fix when httr::content automatically converts json to list
+  if(typeof(dat2)!="list")
+  {
+    running <- jsonlite::fromJSON(dat2)$running
+  } else {
+    running <- dat2$running
+  }
+  Sys.sleep(1)
+}
+
+# Fetch results
+httr::GET(
+  url = "http://revigo.irb.hr/QueryJob",
+  query = list(
+    jobid = jobid, 
+    namespace = "3",
+    type = "Scatterplot"
+  )
+) -> res3
+
+dat3 <- httr::content(res3, encoding = "UTF-8")
+
+# Write results to a file
+dat3 <- stri_replace_all_fixed(dat3, "\r", "")
+
+```
+
+Next, we plot the results.
+
+```{r}
+{one.data <- read.table(text = dat3, header = TRUE, sep = "\t", quote = "\"")
+
+one.data = one.data %>% rename(plot_X = PC_0, plot_Y = PC_1,log_size = LogSize, frequency = Frequency,
+                               value = Value,uniqueness = Uniqueness,dispensability = Dispensability,term_ID = TermID)
+one.data <- one.data [(one.data$plot_X != "null" & one.data$plot_Y != "null"), ];
+one.data$plot_X <- as.numeric( as.character(one.data$plot_X) );
+one.data$plot_Y <- as.numeric( as.character(one.data$plot_Y) );
+one.data$log_size <- as.numeric( as.character(one.data$log_size) );
+one.data$value <- as.numeric( as.character(one.data$value) );
+one.data$frequency <- as.numeric( as.character(one.data$frequency) );
+one.data$uniqueness <- as.numeric( as.character(one.data$uniqueness) );
+one.data$dispensability <- as.numeric( as.character(one.data$dispensability) );
+#head(one.data);
+
+
+## reading the original GO file to add the cell-type information
+
+df = read_excel(paste0(path,"paper_related_plots/metabolite_pathway_associations/hub_genes_molecular.xlsx")) %>% filter(pValue <= 0.005)
+df = df %>% select(c(id,ct))
+colnames(df) = c("term_ID","CT")
+
+one.data = merge(one.data,df,by = "term_ID")
+one.data = one.data %>% filter(value <= log10(0.001))
+}
+
+{p1 <- ggplot( data = one.data );
+p1 <- p1 + geom_point( aes( plot_X, plot_Y,  size = -value, colour = CT), alpha = I(0.8) );
+p1 <- p1 + geom_point( aes(plot_X, plot_Y, size = -value), shape = 21, fill = "transparent", colour = I (alpha ("black", 0.8) ));
+p1 <- p1 + scale_size( range=c(5, 30)); 
+ex <- one.data [ one.data$dispensability < 0.15, ];
+
+## the next sentence controls whether we want the names of the terms shown in the plots
+# p1 <- p1 + geom_text_repel( data = ex, aes(plot_X, plot_Y, label = Name), colour = I(alpha("black", 0.85)), size = 3 );
+
+  
+one.x_range = max(one.data$plot_X) - min(one.data$plot_X);
+one.y_range = max(one.data$plot_Y) - min(one.data$plot_Y);
+p1 <- p1 + xlim(min(one.data$plot_X)-one.x_range/10,max(one.data$plot_X)+one.x_range/10);
+p1 <- p1 + ylim(min(one.data$plot_Y)-one.y_range/10,max(one.data$plot_Y)+one.y_range/10);
+p1 = p1+ scale_color_brewer(palette = "Set2")
+p1 = p1+theme_classic() + xlab("") + ylab("")
+p1 <- p1 + theme(legend.key = element_blank(),
+                 # legend.position = "none",
+                 axis.ticks = element_blank(),
+                 axis.text = element_blank(),
+                 panel.border = element_rect(colour = "black", fill=NA, linewidth = 1))
+p1 <- p1 + scale_size_manual(breaks = c(3,4))
+
+}
+
+ggsave(p1,filename = paste0(path2,"molecular_revigo_for_illustrator.png"),width = 8,height = 6, dpi=1000)
+
+```
+
+
+## Figures 3C-F: Scatterplots for selected metabolites vs gene expression (in particular cell-types)
+
+```{r}
+# file with high-confidence gene-metabolite pairs
+shared_df = read_excel(paste0(path,"paper_related_plots/metabolite_pathway_associations/metabolite_genes_pairs_shared_pathway.xlsx"))
+
+# file with metabolite abundance across patients
+metab_final = read.csv(paste0(path,"batch_corrected/saturate_metabolites/named_metab_saturated_1000.csv"))
+```
+
+### The main scatterplots
+
+```{r}
+genelist = c("PLD1","PLA2G4A","LPCAT2","SGMS2")
+
+metab_list = list(c("r.neg.491"),
+                  c("r.neg.623"),
+                  c("r.neg.491"),
+                  c("r.pos.1280"))
+
+ct_list = list(c("Trans B cells"),
+               c("Naive CD4+ T"),
+               c("Mature B"),
+            c("Pre B"))
+
+save_plot_fn <- function(metab, gene, ct){
+  
+  metab_vec = metab_final[,metab]
+  X = as.vector(read.csv(paste0(path,"batch_corrected/saturate_genes/scaled_data_",ct,".csv")) %>% select(all_of(gene)))[[1]]
+  
+  threshold = quantile(metab_vec,0.75)
+  groups = ifelse(metab_vec>= threshold, 1, 0)
+  
+  data = data.frame(metab = metab_vec, gene = X, group = factor(groups))
+  p = ggplot(data = data,aes(x=gene,y = metab,fill = group)) + geom_point(size=8,alpha=0.9,pch=21,colour = "black") + theme_classic()+
+    xlab("") + ylab("") + labs(fill = "group")+
+    # ggtitle(paste0("Gene: ",gene, ", CT: ",ct)) + 
+    theme(axis.text = element_text(family = "Arial",size = 20,color = "black"),axis.line = element_line(linewidth = 0), 
+          axis.title = element_text(family = "Arial"),
+          title = element_text(family = "Arial"),
+          legend.text = element_text(family = "Arial"),
+          # legend.position = "none",
+          panel.border = element_rect(color = "black",linewidth = 1,fill = NA))
+  
+    ggsave(p, filename = paste0(path2,"gene_vs_metabolite_shared_pathway_gene_",gene,"ct_",ct,"_metab_",metab,"_with_legend.png"),
+         width = 8, height = 8, dpi = 1000)
+}
+
+k=1
+for (gene in genelist) {
+  for (l in seq(1,length(metab_list[[k]]))) {
+      metab = metab_list[[k]][[l]]
+      ct = ct_list[[k]][[l]]
+       print(c(gene,metab,ct))
+      save_plot_fn(metab = metab, gene = gene,ct = ct)
+  }
+   k=k+1
+  }
+
+```
+
+### The barplots on top of the scatter plots
+
+```{r}
+genelist = c("PLD1","PLA2G4A","LPCAT2","SGMS2")
+
+metab_list = list(c("r.neg.491"),
+                  c("r.neg.623"),
+                  c("r.neg.491"),
+                  c("r.pos.1280"))
+
+ct_list = list(c("Trans B cells"),
+               c("Naive CD4+ T"),
+               c("Mature B"),
+            c("Pre B"))
+
+gene_barplot_fn <- function(metab, gene, ct){
+  
+  metab_vec = metab_final[,metab]
+  X = as.vector(read.csv(paste0(path,"batch_corrected/saturate_genes/scaled_data_",ct,".csv")) %>% select(all_of(gene)))[[1]]
+  
+  threshold = quantile(metab_vec,0.75)
+  groups = ifelse(metab_vec>= threshold, 1, 0)
+  
+  data = data.frame(metab = metab_vec, gene = X, group = factor(groups)) %>% group_by(group) %>% summarise(mean = mean(gene))
+  p = ggplot(data = data,aes(y=group,x = mean, fill = group)) + geom_bar(stat = "identity") + theme_classic()+
+    xlab("") + ylab("") + geom_vline(xintercept = 0)+
+    theme(axis.text = element_text(family = "Arial",size = 50,color = "black"),axis.line = element_line(linewidth = 0), 
+          axis.text.y = element_blank(),axis.ticks.y = element_blank(),
+          axis.title = element_text(family = "Arial",size = 20),
+          title = element_text(family = "Arial"),
+          legend.text = element_text(family = "Arial"),
+          panel.border = element_rect(color = "black",linewidth = 1,fill = NA),
+          legend.position = "none")
+  
+  ggsave(p, filename = paste0(path2,"barplot_gene_",gene,"ct_",ct,"_metab_",metab,".png"),
+         width = 10, height = 2, dpi = 1000)
+}
+
+k=1
+for (gene in genelist) {
+  for (l in seq(1,length(metab_list[[k]]))) {
+      metab = metab_list[[k]][[l]]
+      ct = ct_list[[k]][[l]]
+       print(c(gene,metab,ct))
+      gene_barplot_fn(metab = metab, gene = gene,ct = ct)
+  }
+   k=k+1
+  }
+
+
+```
+
+
+## Figure 3G-I
+
+#### Count of metabolisms
+
+```{r}
+
+shared_df = shared_df %>% rename("pathway" = "pathway name")
+
+metabolism_count = shared_df %>% group_by(metab, gene, pathway) %>% summarise(count = n()) %>% 
+  group_by(pathway) %>% summarise(count = n()) %>% arrange(count)
+
+metabolism_count =  metabolism_count[(nrow(metabolism_count) - 9):nrow(metabolism_count),]
+
+metabolism_count$pathway = factor(metabolism_count$pathway, levels = metabolism_count$pathway)
+
+p = ggplot(data = metabolism_count, aes(y=pathway,x = count,colour = ifelse(pathway == "Glycerophospholipid metabolism","black","#baaed4"))) + 
+  geom_col(fill = "#baaed4",width = 0.95)+ theme_classic()+
+    xlab("") + ylab("") +
+    theme(axis.text = element_text(family = "Arial"), 
+          axis.title = element_text(family = "Arial"),
+          title = element_text(family = "Arial"),
+          legend.text = element_text(family = "Arial"),
+          axis.text.y = element_text(size = 20,family = "Arial",colour = "black"),
+          axis.text.x = element_text(size = 20,family = "Arial",colour = "black"),
+          legend.position = "none")+
+  scale_color_identity()
+
+ggsave(p,filename = paste0(path2,"metabolism_count_bar.png"),width = 12,height = 12,dpi = 1000)
+
+```
+
+#### Count of genes
+
+```{r}
+
+gene_count = shared_df %>% group_by(metab, gene, pathway) %>% summarise(count = n()) %>% 
+  group_by(gene) %>% summarise(count = n()) %>% arrange(count)
+
+gene_count =  gene_count[(nrow(gene_count) - 19):nrow(gene_count),]
+
+gene_count$gene = factor(gene_count$gene, levels = gene_count$gene)
+
+p = ggplot(data = gene_count, aes(x=count,y = gene)) + 
+  geom_col(fill = "#a4bddc", width=0.95)+ theme_classic()+
+    xlab("") + ylab("") +
+    theme(axis.text = element_text(family = "Arial"), 
+          axis.title = element_text(family = "Arial"),
+          title = element_text(family = "Arial"),
+          legend.text = element_text(family = "Arial"),
+          axis.text.y = element_text(size = 20,family = "Arial",colour = "black"),
+          axis.text.x = element_text(size = 20,family = "Arial",colour = "black"),
+          legend.position = "none")+
+  scale_color_identity()
+
+ggsave(p,filename = paste0(path2,"gene_count_bar.png"),width = 12,height = 12,dpi = 1000)
+
+```
+
+#### Count of metabolites
+
+```{r}
+
+metab_count = shared_df %>% group_by(name, gene, pathway) %>% summarise(count = n()) %>% 
+  group_by(name) %>% summarise(count = n()) %>% arrange(count)
+
+metab_count =  metab_count[(nrow(metab_count) - 9):nrow(gene_count),]
+
+name_list = list()
+k=1
+for (name in metab_count$name) {
+  # print(name)
+  # print(grepl(pattern = ">",x = name))
+  if (grepl(pattern = ">",x = name)) {
+    name_new = strsplit(name,">")[[1]][1]
+  }
+  else{
+    name_new = name
+  }
+  print(name_new)
+  name_list[[k]] = name_new
+  k=k+1
+}
+metab_count$name = unlist(name_list)
+metab_count$name = factor(metab_count$name, levels = metab_count$name)
+
+p = ggplot(data = metab_count, aes(x=count,y = name)) + 
+  geom_col(fill = "#eaa2a2", width=0.95)+ theme_classic()+
+    xlab("") + ylab("") +
+    theme(axis.text = element_text(family = "Arial"), 
+          axis.title = element_text(family = "Arial"),
+          title = element_text(family = "Arial"),
+          legend.text = element_text(family = "Arial"),
+          axis.text.y = element_text(size = 20,family = "Arial",colour = "black"),
+          axis.text.x = element_text(size = 20,family = "Arial",colour = "black"),
+          legend.position = "none")+
+  scale_color_identity()
+
+ggsave(p,filename = paste0(path2,"metab_count_bar.png"),width = 12,height = 12,dpi = 1000)
+
+```
+
+
+
