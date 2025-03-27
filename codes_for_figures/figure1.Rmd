@@ -1,0 +1,257 @@
+---
+title: "Paper Related Plots"
+author: "Abhishek Ojha"
+date: "2024-08-17"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+### Libraries
+
+```{r}
+library(dplyr)
+library(data.table)
+library(ggplot2)
+library(gridExtra)
+library(reshape)
+library(umap)
+library(grid)
+```
+
+  1. `folder_path` is where our main project directory is -- this is used to access the required data and results -- can be changed to your own personal folder.
+  2. `path2` is where we save the plots or tables that we need for the paper -- can be changed to your own personal folder.
+  3. `df_confounders` is a `.csv` file where confounding covariates/information related to patients are saved. These include site (hospital where the patient was), age, sex, etc.
+  4. `meta_data` is overall meta data for the patients, I use it everytime to just load the names of the cell types. We can save the names of cell types in a separate file (like in .RData format) and then we don't need to load the `meta_data`. For now I have used it everywhere and therefore I am keeping it like this.
+  
+```{r}
+# main directory in my folder
+folder_path = "/storage/coda1/p-ssinha338/0/oabhishek3/MILES/" 
+
+# folder where I saved the plots
+path2 = paste0(folder_path,"paper_related_plots/final_plots_v2/eda/")
+
+# dataframe of confounding covariates
+df_confounders = read.csv(paste0(folder_path,"batch_corrected/transformed_data/named_df_confounders_1000.csv"))
+
+# cell types in the data (17 cell types)
+meta_data = read.csv(paste0(folder_path,"batch_corrected/rna_seq_processed/bmac_meta_data.csv"))
+cell_types = unique(meta_data$celltype)
+
+```
+
+
+## Figure 1B
+
+This is the boxplot of proportions of each cell type across all the patients.
+
+```{r}
+# read the file which contains the cell-type proportions within each patient
+ct_prop = read.csv(paste0(folder_path,"batch_corrected/rna_seq_processed/bmac_proportion_df.csv"))
+colnames(ct_prop) = cell_types
+ct_prop_melt = melt(ct_prop)
+
+# calculate median for each cell-type (across patients) to reorder cell-types in decreasing order when plotted
+median_per_group = ct_prop_melt %>% group_by(variable) %>% summarise(median = median(value)) %>% arrange(-median)
+
+
+# plot of Figure 1B
+p = ggplot(data = ct_prop_melt, aes(x = reorder(variable, value, median,decreasing = T),y = value)) + geom_boxplot(fill = "lightblue")+
+  theme_classic() + xlab("") + ylab("")+
+  theme(axis.text.x = 
+          element_text(angle = 45, vjust = 0.9, hjust=0.8, size = 20,family = "Arial",colour = "black"),
+        axis.text.y = element_text(size = 12,colour = "black"),
+        axis.ticks.length = unit(4,"mm")) + 
+  scale_y_continuous(breaks = c(0,0.05,0.1,0.2,0.3,0.4,0.5))
+
+# saving the plot
+ggsave(p,filename = paste0(path,"paper_related_plots/final_plots_v2/eda/ct_prop.png"),width = 12,height = 6,dpi = 1000) 
+```
+
+
+## Figure 1C
+
+### UMAPs of Transcriptome -- Figure 1C, Supplementary Figure 1A, and Supplementary Figure 1B 
+
+Here we plot the UMAP of transcriptome. We have defined pseudo-bulk transcriptome for each cell-type. We plot UMAP for each cell-type separately but these separate plots aren't part of any figure in the paper yet. We create another matrix which is a concatenated (for each patient) matrix of all the cell-types pseudo-bulk profile together. We use this concatenated matrix to produce the UMAP that we show in Figure 1C and Supplementary Figures 1A and 1B.
+
+As a technical note, we use the gene expression profiles that we took from Paramita (after she did batch correction and cell-type annotation). We use that matrix to obtain cell-type based average expression for each patient (take average of cells withing the same cell-type) and finally obtain the pseudo-bulk profile of each cell-type. Then, we apply the standard scale transformation and produce UMAPs. 
+
+```{r}
+
+# reading pseudo-bulk profile of each cell-type and generating their UMAPs
+df_list = list()
+i=1
+for (ct in cell_types) {
+  df_list[[i]] = read.csv(paste0(folder_path,"batch_corrected/transformed_data/scaled_data_",ct,".csv"))
+  
+  set.seed(1234)
+  umap = umap(df_list[[i]],preserve.seed = T)
+  umap_df = umap$layout
+  colnames(umap_df) = c("X1","X2")
+
+  umap_df = data.frame(umap_df) %>% mutate(df_confounders)
+  demographic_vars = c("sex","site","type")
+
+  # colored according to site
+  p_site = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(site))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank(),legend.text = element_text(family = "Arial"),
+        legend.title = element_text(family = "Arial")) + 
+  xlab("") + ylab("") + labs(fill = "Site")
+  
+  # colored according to sex
+  p_sex = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(sex))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank(),legend.text = element_text(family = "Arial"),
+        legend.title = element_text(family = "Arial")) + 
+  xlab("") + ylab("") + labs(fill = "Sex")
+  
+  # colored according to response type
+  p_type = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(type))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank(),legend.text = element_text(family = "Arial"),
+        legend.title = element_text(family = "Arial")) + 
+  xlab("") + ylab("") + labs(fill = "Type")
+  
+  p_ct = grid.arrange(p_site, p_sex, p_type, nrow=1, top = textGrob(paste0("UMAP for pseudo-bulk of ",ct), gp=gpar(fontsize=20, fontface="bold", col="black", fontfamily = "Arial"), hjust=0.5))
+
+  ggsave(p_ct, filename = paste0("final_plots_v2/eda/per_ct_umap/ct_",ct,".png"), width = 18, height = 6, dpi = 600)
+  
+  
+  
+  i=i+1
+}
+
+# creating the concatenated profile for each patient 
+pseudo_bulk_df = do.call(cbind, df_list)
+
+# UMAP of concatenated pseudo-bulk 
+set.seed(1234)
+umap = umap(pseudo_bulk_df,preserve.seed = T)
+umap_df = umap$layout
+colnames(umap_df) = c("X1","X2")
+
+umap_df = data.frame(umap_df) %>% mutate(df_confounders)
+demographic_vars = c("sex","site","type")
+
+```
+
+Now, we create the UMAP plots of the concatenated matrix. 
+
+```{r}
+# colored according to site
+p_site = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(site))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank(),legend.text = element_text(family = "Arial"),
+        legend.title = element_text(family = "Arial")) + 
+  xlab("") + ylab("") + labs(fill = "Site")
+
+ggsave(p_site,filename = paste0(path2,"umap_transcriptomics_site.png"),dpi = 1000,height = 8,width = 8)
+
+
+# colored according to sex  
+p_sex = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(sex))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank(),legend.text = element_text(family = "Arial"),
+      legend.title = element_text(family = "Arial")) + 
+xlab("") + ylab("") + labs(fill = "Sex")
+
+ggsave(p_sex,filename = paste0(path2,"umap_transcriptomics_sex.png"),dpi = 1000,height = 8,width = 8)
+
+
+# colored according to response type
+p_type = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(type))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank(),legend.text = element_text(family = "Arial"),
+      legend.title = element_text(family = "Arial")) + 
+xlab("") + ylab("") + labs(fill = "Type")
+
+ggsave(p_type,filename = paste0(path2,"umap_transcriptomics_type.png"),dpi = 1000,height = 8,width = 8)
+
+```
+
+
+
+## Figure 1D
+
+### UMAPs of metabolome -- Figure 1D, Supplementary Figure 1C, and Supplementary Figure 1D 
+
+For Figure 1D, we plot the UMAP of batch-corrected metabolome.
+
+```{r}
+# read the batch-corrected metabolome csv file
+metab_final = read.csv(paste0(folder_path,"batch_corrected/saturate_metabolites/named_metab_saturated_1000.csv"))
+
+# umap transformation
+set.seed(1234)
+umap_metab = umap(metab_final,preserve.seed=T)
+umap_df = umap_metab$layout
+colnames(umap_df) = c("X1","X2")
+umap_df = data.frame(umap_df) %>% mutate(df_confounders)
+
+# umap plots colored according to sex
+p2 = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(sex))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank()) + 
+  xlab("") + ylab("") + labs(fill = "Sex")
+ggsave(p2,filename = paste0(path2,"umap_metabolomics_batch_corrected_sex.png"),dpi = 1000,height = 8,width = 8)
+
+
+# umap plots colored according to site
+p2 = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(site))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank()) + 
+  xlab("") + ylab("") + labs(fill = "Site")
+ggsave(p2,filename = paste0(path2,"umap_metabolomics_batch_corrected_site.png"),dpi = 1000,height = 8,width = 8)
+
+
+# umap plots colored according to type
+p2 = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(type))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank()) + 
+  xlab("") + ylab("") + labs(fill = "Type")
+ggsave(p2,filename = paste0(path2,"umap_metabolomics_batch_corrected_type.png"),dpi = 1000,height = 8,width = 8)
+
+```
+
+For Supplementary Figures 1C and 1D, we plot the UMAP of original metabolome as well to show the difference.
+
+```{r}
+# read the original metabolome file (before batch correction)
+metab_final = fread(paste0(folder_path,"metabolites_data_processed/bmac_all.csv")) %>% dplyr::select(!"Sample type")
+metab_final = metab_final %>% dplyr::select(!c("Sex","KL score"))
+
+# reordering the patients to match the indices of batch-corrected file
+df_confounders_named = read.csv(paste0(folder_path,"batch_corrected/transformed_data/named_df_confounders_1000.csv")) %>% 
+  dplyr::rename('Sample ID'= 'Sample.ID')
+metab_final = merge(df_confounders_named, metab_final,on = "Sample ID")
+df_confounders = metab_final %>% select(all_of(colnames(df_confounders_named)))
+metab_final = metab_final  %>% select(!all_of(colnames(df_confounders_named)))
+
+# select only those 1000 metabolites which are batch-corrected
+metab_names_df = fread(paste0(folder_path,"preprocessing_eda_files/metabolites/names_formula_df.csv"))
+selected_metab = metab_names_df$metabolites[which(!is.na(metab_names_df$name))]
+metab_final = metab_final %>% select(all_of(selected_metab))
+
+
+# perform UMAP transform
+set.seed(1234)
+umap_metab = umap(metab_final,preserve.seed=T)
+umap_df = umap_metab$layout
+colnames(umap_df) = c("X1","X2")
+umap_df = data.frame(umap_df) %>% mutate(df_confounders)
+
+# UMAP plot colored according to response type
+p2 = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(type))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank()) + 
+  xlab("") + ylab("") + labs(fill = "Type")
+ggsave(p2,filename = paste0(path2,"umap_metabolomics_original_type.png"),dpi = 1000,height = 8,width = 8)
+
+# UMAP plot colored according to site
+p2 = ggplot(data = umap_df,aes(x=X1,y = X2,fill = factor(site))) + geom_point(size=8,alpha=0.9,pch=21,color = "black") + theme_classic()+
+  theme(axis.ticks = element_blank(), axis.text = element_blank(),axis.line = element_blank()) + 
+  xlab("") + ylab("") + labs(fill = "Site")
+ggsave(p2,filename = paste0(path2,"umap_metabolomics_original_site.png"),dpi = 1000,height = 8,width = 8)
+```
+
+
+
+
+
+
+
+
