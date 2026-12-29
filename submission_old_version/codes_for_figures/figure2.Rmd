@@ -1,0 +1,788 @@
+---
+title: "Metabolite-Gene Associations"
+author: "Abhishek Ojha"
+date: "2024-08-19"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, echo=FALSE, message=FALSE, warning=FALSE}
+## Libraries
+
+library(dplyr)
+library(readxl)
+library(data.table)
+library(ggplot2)
+library(gridExtra)
+library(reshape2)
+library(tidyverse)
+library(RColorBrewer)
+library(ggrepel)
+library(fmsb)
+```
+
+  1. `path` is where our main project directory is -- this is used to access the required data and results -- can be changed to your own personal folder.
+  2. `path2` is where we save the plots or tables that we need for the paper -- can be changed to your own personal folder.
+  3. `meta_data` is overall meta data for the patients, I use it everytime to just load the names of the cell types. We can save the names of cell types in a separate file (like in .RData format) and then we don't need to load the `meta_data`. For now I have used it everywhere and therefore I am keeping it like this.
+
+
+```{r, include = FALSE}
+path = "/storage/coda1/p-ssinha338/0/oabhishek3/MILES/"
+meta_data = read.csv(paste0(path,"batch_corrected/rna_seq_processed/bmac_meta_data.csv"))
+cell_types = unique(meta_data$celltype)
+
+path2 = paste0(path,"paper_related_plots/final_plots_v2/met_gene_associations/")
+```
+
+## Figure 2A
+
+In this plot, we show the number of genes associated with each metabolite for each cell-type. We use the nominal p-value threshold 0.005. The file where we have saved this count is named `number_of_de_genes_per_metabolites_pval_0.005.xlsx`. 
+
+```{r, echo=FALSE, message=FALSE, warning=FALSE}
+df = read_excel(paste0(path,"named_metab_fitting/extracted_results/number_of_de_genes_per_metabolites_pval_0.005.xlsx"))
+df = df[,-c(1,2,3,4)]
+colnames(df) = cell_types
+df_melt = melt(df)
+
+p2 = ggplot(data = df_melt, aes(x = reorder(variable, value, median,decreasing = T,na.rm =T),y = value)) + geom_boxplot(fill = "lightblue")+
+  theme_classic() + xlab("") + ylab("")+
+  theme(axis.text.x = element_text(angle = 45, vjust = 0.9, hjust=0.8, size = 20,family = "Arial",colour = "black"),
+        axis.text.y = element_text(size = 12,colour = "black"),
+        axis.ticks.length = unit(4,"mm")) + 
+  scale_y_continuous(breaks = c(0,25,50,100,200,400,600))
+
+ggsave(p2,filename = paste0(path2,"numgenespermet.png"),width = 12,height = 6,dpi = 1000) 
+
+```
+
+## Figure 2B and Supplementary Figure 2
+
+In this plot, we show a heatmap-like plot between genes and metabolites for each cell-type. Each colored (blue) dot represents a significant association between the gene-metabolite pair in that cell-type. As a result, we obtain a heatmap for each cell-type.
+All the significant pairs (at 0.05 significance level) from each cell-type have been save in the file named `de_gene_per_metabolite_per_ct.csv`. This is a large file and therefore might take some time to load.
+
+  1. `degree` of a gene in a cell-type is the number of associated metabolites (at 0.005 nominal significance level). Similarly, we can define `degree` of a metabolite in a cell-type. 
+  2. Genes and metabolite with top `5%` degrees are referred to as hub genes and hub metabolites, respectively. 
+  3. In a heatmap, we will arrange genes and metabolites according to decreasing order of their degrees. High degree genes appear left on x-axis. High degree metabolites appear lower on y-axis.
+  4. In the heatmap, we will make the dots of genes with top 5% degree (and metabolites with top 10% degree) larger than the non-hub pairs. This is has been done for better visualization. --- This selection can be made for just the hub genes and hub metabolites only. In that case, metabolites with top 5% degree will be chosen.
+
+
+```{r, eval=FALSE, echo=FALSE, message=FALSE, warning=FALSE}
+# read the file with all the significant pairs
+df_whole = fread(paste0(path,"named_metab_fitting/extracted_results/de_genes_per_metabolite_per_ct.csv"))
+pval_thresh = 0.005
+
+# add a new column that is 1 if pvalue is less than 0.005 and 0 otherwise
+df_all = df_whole %>% mutate(value = factor(1*(pval < pval_thresh)))
+
+# Now we generate a heatmap for each cell-type in a `for` loop
+
+for (type in cell_types) {
+
+# filter the cell-type -- subset gene-metabolite pairs from that cell-type
+df = df_all %>% filter(ct == type)
+
+# we first find the degree of each gene and reorder the levels according to decreasing degree
+per_gene_count = df %>% filter(value == 1) %>% group_by(gene) %>% summarise(count = n()) %>% arrange(-count)
+decreasing_levels = reorder(per_gene_count$gene, per_gene_count$count, decreasing =T)
+
+# select the names of hub genes
+high_count_genes = (per_gene_count %>% filter(count >= quantile(per_gene_count$count, 0.95)))$gene
+
+# we find degree of each metabolite and reorder the levels according to decreasing degree
+per_metab_count = df %>% filter(value == 1) %>% group_by(metab) %>% summarise(count = n()) %>% arrange(-count)
+decreasing_levels_metab = reorder(per_metab_count$metab, per_metab_count$count, decreasing =T)
+
+# select the names of hub metabolites
+high_count_metab = (per_metab_count %>% filter(count >= quantile(per_metab_count$count, 0.9)))$metab
+
+temp = df %>% mutate(gene = factor(gene), metab = factor(metab)) %>%
+  mutate(gene = fct_relevel(gene, levels(decreasing_levels))) %>%
+  mutate(metab = fct_relevel(metab, levels(decreasing_levels_metab)))
+
+# furthermore, we limit the display to 1200 genes and 600 metabolites for better visualization
+select_genes =  decreasing_levels[1:1200]
+select_metab = decreasing_levels_metab[1:600]
+
+temp = temp %>% filter(gene %in% select_genes) %>% filter(metab %in% select_metab)
+
+# we assign the size of dots for high degree genes (and metabolites) which is sqrt(3) while it is 1 for the rest
+temp$size = ifelse(((temp$metab %in% high_count_metab)|(temp$gene %in% high_count_genes)),sqrt(3),1)
+
+COLORS = c("1" = "darkblue", "0" = "white")
+legend_order <- c("1", "0")
+
+
+# heatmap plot
+p = ggplot(data = temp,aes(y=metab, x = gene,fill = value, width = size, height = size)) + geom_tile() +
+  scale_y_discrete(breaks = per_gene_count$gene) +
+  scale_x_discrete(breaks = per_metab_count$metab) + 
+  theme_classic()+ 
+theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+panel.background = element_blank(), axis.line = element_line(colour = "black"),axis.text.x = element_blank(), axis.ticks = element_blank(),
+axis.text.y = element_blank(),legend.position = "none",
+panel.border = element_rect(colour = "black", fill=NA, size=1)) + xlab("") + ylab("")+
+  scale_fill_manual(breaks = legend_order, values = COLORS)+
+  scale_size_identity()
+
+ggsave(p,filename = paste0(path2,"ct_specific_gene_vs_metab/larger_dots_genemetheatmap-oneCT(",type,").png"),width = 6, height = 6,dpi = 600)
+
+}
+
+```
+
+## Figure 2C
+
+For each gene, we count the number of cell-types where that gene is a hub gene. This gives us a count (values can vary from 0 to 17 theoretically) value for each of 2000 genes. We plot a histogram of these counts (only non-zero values). In the background, we generate a 2000 many Binomial random variables with size parameter 17 and probability parameter 0.05. This serves as the null distribution. The choice of 17 because there are 17 cell-types and probability 0.05 because each gene has 0.05 probability to be in top 5% high degree genes and hence be a hub gene.
+
+The file where degrees of each gene in each cell-type is saved as `hub_genes_pval_0.005.xlsx`.
+
+```{r}
+# reading the file with degree of each gene
+hub_genes_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_genes_pval_0.005.xlsx"))
+colnames(hub_genes_df) = c("gene",cell_types,"sum",paste0(cell_types,"_greater"))
+
+# creating a data-frame where each row is a gene, each column is a cell-type. The entries are 1 if that gene is a hub gene in that cell-type, otherwise 0.
+
+all_hubs = list()
+i=1
+for (type in cell_types) {
+  df_temp = hub_genes_df %>% arrange(-eval(as.symbol(type)))
+  gene_metab_df = df_temp %>% select(c(gene,cell_types))
+  gene_metab_df[1:100,type] = 1
+  gene_metab_df[101:2000,type] = 0
+  gene_metab_df = gene_metab_df %>% arrange(gene)
+  all_hubs[[i]] = gene_metab_df %>% select(type)
+  i=i+1
+}
+all_hubs_final = do.call(cbind, all_hubs)
+all_hubs_final = all_hubs_final %>% mutate(sum = rowSums(all_hubs_final))
+all_hubs_final = all_hubs_final %>% mutate(gene = gene_metab_df$gene) %>% relocate(gene)
+
+# generating the binomial random variables
+y = rbinom(n = 2000,size = 17,prob = 0.05)
+
+# putting both together
+df = data.frame(sum = all_hubs_final$sum, binomial = y)
+df_melt = melt(df)
+
+# filtering out non-zero values only
+df_melt = df_melt %>% filter(value != 0)
+
+# this step is to get the peaks of histogram for each count
+hist_data <- ggplot_build(ggplot(df_melt, aes(value, fill = variable)) + geom_histogram(binwidth = 0.5, alpha = 1,color = "black",position = "dodge"))$data[[1]]
+hist_data2 = hist_data %>% filter(count != 0) %>% select(count, xmax, group)
+hist_data2$x = floor(hist_data2$xmax)
+hist_data2$group = as.factor(hist_data2$group)
+hist_data2$variable = hist_data2$group
+
+# final histogram --  we have added a line that goes through the peaks of the histogram. This line shows the decay nicely.
+p_hist = ggplot(data = df_melt, aes(x = value, fill = variable)) + geom_histogram(binwidth = 0.5, alpha = 0.7,color = "black",position = "dodge")+
+  theme_classic() + 
+  xlab("")+ylab("")+
+  labs(color = "Type", fill = "Type")+
+  theme(legend.title = element_text(family = "Arial"), 
+        legend.position = "none",
+        axis.title = element_text(family = "Arial", size =20,colour = "black"),
+        axis.text = element_text(family = "Arial",size = 20),colour = "black")+
+  scale_fill_brewer(palette = "Set2") +
+  scale_color_brewer(palette = "Set2")+
+  scale_x_continuous(breaks = seq(1, ceiling(max(df_melt$value)), by = 1))+
+  geom_line(data = hist_data2, aes(x=x, y = count,color = variable), alpha=1, linewidth = 0.75)
+
+ggsave(p_hist, filename = paste0(path2, "ct_count_per_gene_hub_histogram_no_legend_non_zero.png"), height = 6, width = 6, dpi = 1000)
+
+```
+
+## Figure 2D
+
+Similar to Figure 1C for hub metabolites. 
+
+```{r}
+# read the file with all the significant pairs
+hub_metab_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_metabolites_pval_0.005.xlsx")) %>% select(!c("...1","formula","name"))
+colnames(hub_metab_df) = c("metab",cell_types,"sum",paste0(cell_types,"_greater"))
+
+# creating a data-frame where each row is a gene, each column is a cell-type. The entries are 1 if that metabolite is a hub metabolite in that cell-type, otherwise 0.
+all_hubs = list()
+i=1
+for (type in cell_types) {
+  df_temp = hub_metab_df %>% arrange(-eval(as.symbol(type)))
+  gene_metab_df = df_temp %>% select(c(metab,cell_types))
+  gene_metab_df[1:50,type] = 1
+  gene_metab_df[51:1000,type] = 0
+  gene_metab_df = gene_metab_df %>% arrange(metab)
+  all_hubs[[i]] = gene_metab_df %>% select(type)
+  i=i+1
+}
+all_hubs_final = do.call(cbind, all_hubs)
+all_hubs_final = all_hubs_final %>% mutate(sum = rowSums(all_hubs_final))
+all_hubs_final = all_hubs_final %>% mutate(metab = gene_metab_df$metab) %>% relocate(metab)
+
+# generating the binomial random variables
+y = rbinom(n = 1000,size = 17,prob = 0.05)
+
+# putting both together
+df = data.frame(sum = all_hubs_final$sum, binomial = y)
+df_melt = melt(df)
+
+# filtering out non-zero values only
+df_melt = df_melt %>% filter(value != 0)
+
+# this step is to get the peaks of histogram for each count
+hist_data <- ggplot_build(ggplot(df_melt, aes(value, fill = variable)) + geom_histogram(binwidth = 0.5, alpha = 1,color = "black",position = "dodge"))$data[[1]]
+hist_data2 = hist_data %>% filter(count != 0) %>% select(count, xmax, group)
+hist_data2$x = floor(hist_data2$xmax)
+hist_data2$group = as.factor(hist_data2$group)
+hist_data2$variable = hist_data2$group
+
+# final histogram --  we have added a line that goes through the peaks of the histogram. This line shows the decay nicely.
+p_hist = ggplot(data = df_melt, aes(x = value, fill = variable)) + geom_histogram(binwidth = 0.5, alpha = 0.7,color = "black",position = "dodge")+
+  theme_classic() + 
+  xlab("")+ylab("")+
+  labs(color = "Type", fill = "Type")+
+  theme(legend.title = element_text(family = "Arial"), 
+        legend.position = "none",
+        axis.title = element_text(family = "Arial", size =20,colour = "black"),
+        axis.text = element_text(family = "Arial",size = 20),colour = "black")+
+  scale_fill_brewer(palette = "Set2") +
+  scale_color_brewer(palette = "Set2")+
+  scale_x_continuous(breaks = seq(1, ceiling(max(df_melt$value)), by = 2))+
+  geom_line(data = hist_data2, aes(x=x, y = count,color = variable), alpha=1, linewidth = 0.75)
+
+ggsave(p_hist, filename = paste0(path2, "ct_count_per_metab_hub_histogram_no_legend_non_zero.png"), height = 6, width = 6, dpi = 1000)
+
+```
+
+## Figure 2E
+
+We create a heatmap of degree for hub genes in each cell-type. We consider the collection of cell-type-specific hub genes and pan-cell-type hub genes.
+1. Cell-type-specific hub genes: Top 10 hub genes which have the largest difference between their degree in that cell-type and the average of its degree.
+2. Pan-cell-type hub genes: Ranked genes based on their degrees withing each cell type. Then took a geometric mean of their rank and re-ranked based on their geometric mean to obtain combined rank. Top 50 genes based on combined rank are considered as pan-cell-type hub genes.
+
+```{r}
+## for all genes
+{hub_genes_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_genes_pval_0.005.xlsx"))
+colnames(hub_genes_df) = c("gene",cell_types,"sum",paste0(cell_types,"_greater"))
+df_temp = hub_genes_df %>% arrange(-sum) %>% select(all_of(c("gene",cell_types)))
+df_temp$gene = factor(df_temp$gene,levels = df_temp$gene)
+}
+
+## Defining the pan-cell-type hub genes based on combined rank (METHODS)
+{hub_genes_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_genes_pval_0.005.xlsx"))
+colnames(hub_genes_df) = c("gene",cell_types,"sum",paste0(cell_types,"_greater"))
+
+hub_genes_df2 = hub_genes_df %>% select(c("gene", cell_types))
+rank_mat = apply(hub_genes_df2[,-1],2,function(x) rank(-x, ties.method = "min"))
+prod_vec = apply(rank_mat, 1, prod)
+rank_df = data.frame(rank_mat) %>% mutate(product = (prod_vec)^(1/17), gene = hub_genes_df$gene) %>% 
+  relocate(c(gene,product)) %>% select(gene, product) %>% arrange(product)
+
+pan_ct_genes = rank_df$gene[1:50]
+pan_ct_df = hub_genes_df %>% filter(gene %in% pan_ct_genes) %>% select(all_of(c("gene", cell_types)))
+
+## Collecting the cell-type-specific hub genes (METHODS)
+hub_genes_list = list()
+i=1
+for (type in cell_types) {
+  type_greater = paste0(type,"_greater")
+  df_temp = hub_genes_df %>% arrange(-eval(as.symbol(type_greater)))
+  gene_metab_df = df_temp %>% select(c(gene,cell_types))
+  # temp = rbind(gene_metab_df[1:10,], pan_ct_df)
+  
+  
+  hub_genes_list[[i]] = gene_metab_df[1:10,]
+  i=i+1
+}
+
+hub_genes_final = do.call(rbind, hub_genes_list)
+hub_genes_final = rbind(hub_genes_final, pan_ct_df)
+hub_genes_final = data.frame(hub_genes_final)
+hub_genes_final = hub_genes_final%>% mutate(hub_indicator = c(rep(0,170),rep(1,50)))
+count_per_gene = hub_genes_final %>% group_by(gene) %>% summarise(count = n())
+repeat_genes = count_per_gene$gene[which(count_per_gene$count >1)]
+
+if (length(repeat_genes)>0) {
+  for (gene_val in repeat_genes) {
+    gene_index = which(hub_genes_final$gene == gene_val)
+    non_select_index = gene_index[-1]
+    hub_genes_final = hub_genes_final[-non_select_index,]
+  }
+}
+
+}
+
+hub_genes_final= hub_genes_final %>% select(!hub_indicator)
+colnames(hub_genes_final) = c("genes",cell_types)
+hub_genes_final$genes = factor(hub_genes_final$gene,levels =hub_genes_final$gene)
+
+melt_df = melt(hub_genes_final, id.vars = "genes") %>% rename(ct = variable, degree = value)
+
+p = ggplot(data = melt_df,aes(y = ct,x=genes,fill = degree)) + geom_tile() + theme_bw()+
+theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+panel.background = element_blank(), axis.line = element_line(colour = "black"),axis.text.x = element_blank(),axis.text.y = element_text(size = 6)) + xlab("") + ylab("") +labs(fill = "Degree")+
+  theme(legend.position = "right",
+        axis.ticks.x = element_blank(),
+        axis.text.y = element_text(size=20,family = "Arial",color = "black"))+
+  scale_fill_gradient(low = "white", high = "navy blue")
+  
+
+ggsave(p,filename = paste0(path2,"ct_vs_genes_for_hub_genes.png"),width = 12,height = 6,dpi = 1000)
+```
+
+## Figure 2F
+
+Same definitions as in Figure 2E for metabolites. 
+
+```{r}
+##for all metabolites
+{hub_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_metabolites_pval_0.005.xlsx"))
+hub_df = hub_df %>% select(!c(name, formula))
+hub_df = hub_df[,-1]
+colnames(hub_df) = c("metab",cell_types,"sum",paste0(cell_types,"_greater"))
+df_temp = hub_df %>% arrange(-sum) %>% select(all_of(c("metab",cell_types)))
+df_temp$metab = factor(df_temp$metab,levels = df_temp$metab)
+}
+
+## for panct+ct-specific hub metabolites
+{hub_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_metabolites_pval_0.005.xlsx"))
+hub_df = hub_df %>% select(!c(name, formula))
+hub_df = hub_df[,-1]
+colnames(hub_df) = c("metab",cell_types,"sum",paste0(cell_types,"_greater"))
+
+hub_df2 = hub_df %>% select(c("metab", cell_types))
+
+rank_mat = apply(hub_df2[,-1],2,function(x) rank(-x, ties.method = "min"))
+prod_vec = apply(rank_mat, 1, prod)
+rank_df = data.frame(rank_mat) %>% mutate(product = (prod_vec)^(1/17), metab = hub_df$metab) %>% 
+  relocate(c(metab,product)) %>% select(metab, product) %>% arrange(product)
+pan_ct_metab = rank_df$metab[1:50]
+
+gene_metab_df = hub_df %>% select(c(metab,cell_types)) 
+pan_ct_df = gene_metab_df %>% filter(metab %in% pan_ct_metab)
+
+cell_types1 = cell_types
+diff_mean_list = list()
+hub_metab_list = list()
+i=1
+for (type in cell_types1) {
+  type_greater = paste0(type,"_greater")
+  df_temp = hub_df %>% arrange(-eval(as.symbol(type_greater)))
+  
+  diff_vec = df_temp %>% select(as.symbol(type_greater))
+  diff_mean_list[[i]] = min(as.vector(diff_vec)[[1]][1:10])
+  
+  gene_metab_df = df_temp %>% select(c(metab,cell_types))
+  
+  hub_metab_list[[i]] = gene_metab_df[1:10,]
+  i=i+1
+}
+
+diff_mean_df = data.frame(ct = cell_types1,diff_mean = unlist(diff_mean_list), index = seq(1,length(cell_types1)))
+diff_mean_df = diff_mean_df %>% arrange(-diff_mean)
+
+hub_metab_list = hub_metab_list[diff_mean_df$index]
+hub_metab_final = do.call(rbind, hub_metab_list)
+
+count_per_metab = hub_metab_final %>% group_by(metab) %>% summarise(count = n())
+repeat_metab = count_per_metab$metab[which(count_per_metab$count >1)]
+if (length(repeat_metab)>0) {
+  for (metab_val in repeat_metab) {
+    metab_index = which(hub_metab_final$metab == metab_val)
+    non_select_index = metab_index[-1]
+    hub_metab_final = hub_metab_final[-non_select_index,]
+  }
+}
+
+}
+
+# hub_metab_final= hub_metab_final %>% select(!hub_indicator)
+{colnames(hub_metab_final) = c("metab",cell_types)
+hub_metab_final$metab = factor(hub_metab_final$metab,levels = hub_metab_final$metab)
+colnames(hub_metab_final) = c("metab",cell_types)
+
+
+melt_df = melt(hub_metab_final, id.vars = "metab") %>% rename(ct = variable, degree = value)
+melt_df$ct = factor(melt_df$ct, levels = diff_mean_df$ct)
+
+
+p = ggplot(data = melt_df,aes(y = ct,x=metab,fill = degree)) + geom_tile() + theme_bw()+
+theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+panel.background = element_blank(), axis.line = element_line(colour = "black"),axis.text.x = element_blank(),axis.text.y = element_text(size = 6)) + xlab("") + ylab("") +labs(fill = "Degree")+
+  theme(legend.position = "right",
+        axis.ticks.x = element_blank(),
+        axis.text.y = element_text(size=20,family = "Arial",color = "black"))+
+  scale_fill_gradient(low = "white", high = "navy blue")
+}  
+
+ggsave(p,filename = paste0(path2,"ct_vs_metab_for_hub_metabolites_updated_panct.png"),width = 12,height = 6,dpi = 1000)
+```
+
+
+## Figure 2G
+
+We create Spyder plots to visualize degrees of a few selected cell-type-specific hub genes and a pan-cell-type hub gene across all the cell-types.
+
+```{r}
+{hub_genes_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_genes_pval_0.005.xlsx"))
+colnames(hub_genes_df) = c("gene",cell_types,"sum",paste0(cell_types,"_greater"))
+
+df_temp = hub_genes_df %>% arrange(-sum)
+gene_metab_df = df_temp %>% select(c(gene,cell_types))
+pan_ct_df = gene_metab_df[1:50,]
+
+hub_genes_list = list()
+i=1
+for (type in cell_types) {
+  type_greater = paste0(type,"_greater")
+  df_temp = hub_genes_df %>% arrange(-eval(as.symbol(type_greater)))
+  gene_metab_df = df_temp %>% select(c(gene,cell_types))
+  # temp = rbind(gene_metab_df[1:10,], pan_ct_df)
+  
+  
+  hub_genes_list[[i]] = gene_metab_df[1:10,]
+  i=i+1
+}
+
+hub_genes_final = do.call(rbind, hub_genes_list)
+hub_genes_final = rbind(hub_genes_final, pan_ct_df)
+hub_genes_final = data.frame(hub_genes_final)
+# hub_genes_final = hub_genes_final%>% mutate(hub_indicator = c(rep(0,170),rep(1,50)))
+
+count_per_gene = hub_genes_final %>% group_by(gene) %>% summarise(count = n())
+repeat_genes = count_per_gene$gene[which(count_per_gene$count >1)]
+
+if (length(repeat_genes)>0) {
+  for (gene_val in repeat_genes) {
+    gene_index = which(hub_genes_final$gene == gene_val)
+    non_select_index = gene_index[-1]
+    hub_genes_final = hub_genes_final[-non_select_index,]
+  }
+}
+
+}
+
+
+{selected_genes = sort(c("TDO2","SERPINE1","GNG11")) # uncomment this for cell-type-specific
+# selected_genes = "SDC2"                            # uncomment this for pan-cell-type
+
+hub_genes_final2 = hub_genes_final %>% filter(gene %in% selected_genes) %>% arrange(gene) %>% select(!gene)
+hub_genes_final2 = rbind(rep(256,17) , rep(0,17) , hub_genes_final2)
+
+# hub_genes_final2 = log(hub_genes_final2+1,base = 2)
+colnames(hub_genes_final2) = cell_types
+
+arranged_ct = c(cell_types[1:5],"Mono Progeni","Mature B","HSPC","CD14 Mono","Pre B","Pro B","cDC","Plasma B","pDC","Macrophage","MEGA","MSC")
+hub_genes_final2 = hub_genes_final2 %>% relocate(all_of(arranged_ct))
+# colnames(hub_genes_final2) = NULL
+# hub_genes_final2 = data.frame(do.call(rbind,lapply(1:nrow(hub_genes_final2), function(i)sort(as.numeric(hub_genes_final2[i,])))))
+# colnames(hub_genes_final2) = seq(1,17,1)
+
+colors_border= c("#1B9E77", "#7570B3","#E7298A","#D95F02","#66A61E", "#E6AB02")
+colors_in= brewer.pal(8, "Set2")[1:3]
+
+png(paste0(path2,"spyder_plots_ct_specific_hub_genes_no_legend.png"), width = 10,height = 10, units = "in",res=1000)
+radarchart( hub_genes_final2, axistype=0,
+            
+            # custom polygon
+            pcol = colors_border , plwd=2, plty=1,cex = 0.5, 
+            # pfcol = "#D95F02",vlabels = rep("",17),  # uncomment this for pan-cell-type 
+            # 
+            #custom the grid
+            cglcol="black", cglty=1, axislabcol="black", cglwd=0.2,
+            # 
+            # #custom labels
+            vlcex=1.4,
+            # title = "Pan-cell-type hub genes",    # uncomment this for pan-cell-type
+            title = "Cell-type-specific hub genes",
+)+
+  theme(
+    text = element_text(family = "Arial"),            # Set all text to Arial
+    axis.text = element_text(family = "Arial"),       # Axis labels
+    legend.text = element_text(family = "Arial")      # Legend text
+  )
+# legend(x=1.5, y=1, legend = selected_genes, bty = "n", pch=20 , col=colors_border , text.col = "black", cex=0.9, pt.cex=1.6)
+
+dev.off()
+}
+
+```
+
+## Figure 2H
+
+We create Spyder plots to visualize degrees of a one selected cell-type-specific hub metabolite and a pan-cell-type hub metabolite across all the cell-types.
+
+```{r}
+{hub_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_metabolites_pval_0.005.xlsx"))
+hub_df = hub_df[,-1]
+colnames(hub_df) = c("metab","formula","name",cell_types,"sum",paste0(cell_types,"_greater"))
+
+df_temp = hub_df %>% arrange(-sum)
+gene_metab_df = df_temp %>% select(c(metab,cell_types))
+pan_ct_df = gene_metab_df[1:50,]
+
+hub_genes_list = list()
+i=1
+for (type in cell_types) {
+  type_greater = paste0(type,"_greater")
+  df_temp = hub_df %>% arrange(-eval(as.symbol(type_greater)))
+  gene_metab_df = df_temp %>% select(c(metab,cell_types))
+  # temp = rbind(gene_metab_df[1:10,], pan_ct_df)
+  
+  
+  hub_genes_list[[i]] = gene_metab_df[1:10,]
+  i=i+1
+}
+
+hub_genes_final = do.call(rbind, hub_genes_list)
+hub_genes_final = rbind(hub_genes_final, pan_ct_df)
+hub_genes_final = data.frame(hub_genes_final)
+
+count_per_metab = hub_genes_final %>% group_by(metab) %>% summarise(count = n())
+repeat_metab = count_per_metab$metab[which(count_per_metab$count >1)]
+
+if (length(repeat_genes)>0) {
+  for (metab_val in repeat_metab) {
+    metab_index = which(hub_genes_final$metab == metab_val)
+    non_select_index = metab_index[-1]
+    hub_genes_final = hub_genes_final[-non_select_index,]
+  }
+}
+}
+
+
+
+{
+selected_metab = c("r.pos.1251","r.neg.31")
+
+hub_genes_final2 = hub_genes_final %>% filter(metab %in% selected_metab) %>% arrange(metab) %>% select(!metab)
+hub_genes_final2 = rbind(rep(max(hub_genes_final2)+1,17) , rep(0,17) , hub_genes_final2)
+
+# hub_genes_final2 = log(hub_genes_final2+1,base = 2)
+colnames(hub_genes_final2) = cell_types
+
+# arranged_ct = c(cell_types[1:5],"Mono Progeni","Mature B","HSPC","CD14 Mono","Pre B","Pro B","cDC","Plasma B","pDC","Macrophage","MEGA","MSC")
+# hub_genes_final2 = hub_genes_final2 %>% relocate(all_of(arranged_ct))
+# colnames(hub_genes_final2) = NULL
+# hub_genes_final2 = data.frame(do.call(rbind,lapply(1:nrow(hub_genes_final2), function(i)sort(as.numeric(hub_genes_final2[i,])))))
+# colnames(hub_genes_final2) = seq(1,17,1)
+
+colors_border= c("#1B9E77", "#D95F02", "#7570B3", "#E7298A", "#66A61E", "#E6AB02")
+colors_in= brewer.pal(8, "Set2")[1:3]
+
+png(paste0(path2,"spyder_plots_all_hub_metab.png"), width = 10,height = 10, units = "in",res=1000)
+radarchart( hub_genes_final2, axistype=0,
+            
+            # custom polygon
+            pcol=colors_border , plwd=2, plty=1,cex = 0.5,
+            # 
+            #custom the grid
+            cglcol="black", cglty=1, axislabcol="black", cglwd=0.2,
+            # 
+            # #custom labels
+            vlcex=1.4,
+            # title = "Pan-cell-type hub genes",
+            # title = "Cell-type-specific hub genes",
+            title = "All Hubs"
+)+
+  theme(
+    text = element_text(family = "Arial"),            # Set all text to Arial
+    axis.text = element_text(family = "Arial"),       # Axis labels
+    legend.text = element_text(family = "Arial")      # Legend text
+  )
+legend(x=1.5, y=1, legend = selected_metab, bty = "n", pch=20 , col=colors_border , text.col = "black", cex=0.9, pt.cex=1.6)
+
+dev.off()
+}
+
+
+```
+
+## Figure 2I and Supplementary Figures A-E
+
+We show the strength of associations between a pan-ct-hub gene and a few metabolites across all the cell types. Based on updated definition of pan-ct, we have the following list of genes: SDC2, BMP3, ALPL, TPSB2, SULF1, and ALDH1A3.
+
+```{r}
+df_whole = fread(paste0(path,"named_metab_fitting/extracted_results/de_genes_per_metabolite_per_ct.csv"))
+
+k=1
+for (gene_selected in c("BMP3","ALPL","TPSB2","SULF1","ALDH1A3")) {
+  
+df_whole_gene = df_whole %>% filter(gene == gene_selected)
+df_whole_gene = df_whole_gene %>% filter(pval < 0.005)
+df_whole_gene = df_whole_gene %>% mutate(logp = -log(pval))
+
+
+temp = df_whole_gene %>% group_by(ct) %>% summarise(count = n()) %>% arrange(-count)
+
+df_whole_gene$ct = factor(df_whole_gene$ct,levels = temp$ct)
+print(paste0(gene_selected,"--",length(unique(df_whole_gene$metab))))
+# levels(df_whole_gene$ct) = temp$ct
+
+p = ggplot(data = df_whole_gene,aes(y = ct,x=metab,fill = logp)) + geom_tile() + theme_bw()+
+theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+panel.background = element_blank(), axis.line = element_line(colour = "black"),axis.text.x = element_blank(),axis.text.y = element_text(size = 6)) + xlab("") + ylab("") +labs(fill = "-log p")+
+  theme(legend.position = "none",
+        axis.ticks.x = element_blank(),
+        axis.text.y = element_text(size=20,family = "Arial",color = "black"))
+
+
+ggsave(p,filename = paste0(path2,"ct_vs_metab/gene_",gene_selected,".png"),width = 12,height = 6,dpi = 1000)
+k=k+1
+}
+```
+
+## Supplementary Figures F-G
+
+We find a metabolite which is hub metabolite in multiple cell types. Furthermore, there is literature evidence that this metabolite is associated with osteoarthritis. `SM(d42:2)` with formula `C47 H93 N2 O6 P` (metab_id: `r.pos.1251`) is the chosen pan CT hub metabolite. 
+
+
+```{r}
+df_whole = fread(paste0(path,"named_metab_fitting/extracted_results/de_genes_per_metabolite_per_ct.csv"))
+
+metab_selected = "r.pos.1251" # SM(d42:2)
+metab_selected = "r.neg.31" #FA(18:3)
+df_whole_metab = df_whole %>% filter(metab == metab_selected)
+
+# df_whole_metab = df_whole_metab %>% filter(pval < 0.0005)
+# df_whole_metab = df_whole_metab %>% mutate(logp = -log(pval))
+
+df_whole_metab = df_whole_metab %>% filter(pval_adj < 0.05)
+df_whole_metab = df_whole_metab %>% mutate(logp = -log(pval_adj))
+
+
+# per_gene_count = df_whole_metab %>% group_by(gene) %>% summarise(count = n()) %>% arrange(-count) %>% filter(count >= 4)
+# 
+# df_whole_metab = df_whole_metab %>% filter(gene %in% per_gene_count$gene)
+
+metab_name = unique(df_whole_metab$name)
+metab_formula = unique(df_whole_metab$formula)
+
+
+p = ggplot(data = df_whole_metab,aes(y = ct,x=gene,fill = logp)) + geom_tile() + theme_bw()+
+theme(panel.grid.major = element_blank(), panel.grid.minor = element_blank(),
+panel.background = element_blank(), axis.line = element_line(colour = "black"),axis.text.x = element_blank(),axis.text.y = element_text(size = 6)) + xlab("") + ylab("") +labs(fill = "-log p")+
+  theme(legend.position = "right",
+        axis.ticks.x = element_blank(),
+        axis.text.y = element_text(size=20,family = "Arial",color = "black"))
+ggsave(p,filename = paste0(path2,"ct_vs_gene/with_legend_",metab_selected,".png"),width = 12,height = 6,dpi = 1000)
+
+```
+
+
+### Supplementary Data S2: Creating hub genes Supp tables (`gene` by `CT` by `count` by `CT-specific` by `panCT`)
+
+```{r}
+{hub_genes_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_genes_pval_0.005.xlsx"))
+colnames(hub_genes_df) = c("gene",cell_types,"sum",paste0(cell_types,"_greater"))
+
+df_temp = hub_genes_df %>% arrange(-sum)
+gene_metab_df = df_temp %>% select(c(gene,cell_types))
+# pan_ct_df = gene_metab_df[1:50,]
+# panct_genes = pan_ct_df$gene
+
+hub_genes_df2 = hub_genes_df %>% select(c("gene", cell_types))
+rank_mat = apply(hub_genes_df2[,-1],2,function(x) rank(-x, ties.method = "min"))
+prod_vec = apply(rank_mat, 1, prod)
+rank_df = data.frame(rank_mat) %>% mutate(product = (prod_vec)^(1/17), gene = hub_genes_df$gene) %>% 
+  relocate(c(gene,product)) %>% select(gene, product) %>% arrange(product)
+panct_genes = rank_df$gene[1:50]
+
+# pan_ct_df = hub_genes_df %>% filter(gene %in% pan_ct_genes) %>% select(all_of(c("gene", cell_types)))
+
+ct_specific_genes = list()
+i=1
+for (type in cell_types) {
+  type_greater = paste0(type,"_greater")
+  df_temp = hub_genes_df %>% arrange(-eval(as.symbol(type_greater)))
+  gene_metab_df = df_temp %>% select(c(gene,cell_types))
+
+  ct_specific_genes[[i]] = gene_metab_df[1:10,'gene']$gene
+  i=i+1
+}
+
+all_hubs = list()
+i=1
+for (type in cell_types) {
+  df_temp = hub_genes_df %>% arrange(-eval(as.symbol(type)))
+  gene_metab_df = df_temp %>% select(c(gene,as.symbol(type)))
+  ct_hubs = gene_metab_df[1:100,]
+  
+  ct_specific_vec = unlist(lapply(1:nrow(ct_hubs), function(k)ifelse(ct_hubs$gene[k] %in% ct_specific_genes[[i]], 1, 0)))
+  pan_ct_vec = unlist(lapply(1:nrow(ct_hubs), function(k)ifelse(ct_hubs$gene[k] %in% panct_genes, 1, 0)))
+  
+  ct_hubs = ct_hubs %>% mutate(ct_specific = ct_specific_vec, pan_ct = pan_ct_vec, ct = type)
+  colnames(ct_hubs)[2] = "count"
+  
+  all_hubs[[i]] = ct_hubs
+  i=i+1
+}
+all_hubs_final = do.call(rbind, all_hubs)
+}
+
+writexl::write_xlsx(x = all_hubs_final, path = paste0(path2,"hub_genes_by_CT_count_pan_and_CT_vec_updated_panct.xlsx"))
+```
+
+### Supplementary Data S3: Creating hub metabolites Supp tables (`metab` by `CT` by `count` by `CT-specific` by `panCT`)
+
+```{r}
+{hub_df = read_excel(path = paste0(path,"paper_related_plots/met_gene_associations/hub_metabolites_pval_0.005.xlsx"))
+hub_df = hub_df[,-1]
+colnames(hub_df) = c("metab","formula","name",cell_types,"sum",paste0(cell_types,"_greater"))
+
+df_temp = hub_df %>% arrange(-sum)
+
+# gene_metab_df = df_temp %>% select(c(metab, name,cell_types))
+# pan_ct_df = gene_metab_df[1:50,]
+# panct_metab = pan_ct_df$metab
+
+hub_df2 = hub_df %>% select(c("metab", cell_types))
+
+rank_mat = apply(hub_df2[,-1],2,function(x) rank(-x, ties.method = "min"))
+prod_vec = apply(rank_mat, 1, prod)
+rank_df = data.frame(rank_mat) %>% mutate(product = (prod_vec)^(1/17), metab = hub_df$metab) %>% 
+  relocate(c(metab,product)) %>% select(metab, product) %>% arrange(product)
+pan_ct_metab = rank_df$metab[1:50]
+
+gene_metab_df = hub_df %>% select(c(metab,cell_types)) 
+pan_ct_df = gene_metab_df %>% filter(metab %in% pan_ct_metab)
+panct_metab = pan_ct_metab
+}
+
+ct_specific_metab = list()
+i=1
+for (type in cell_types) {
+  type_greater = paste0(type,"_greater")
+  df_temp = hub_df %>% arrange(-eval(as.symbol(type_greater)))
+  gene_metab_df = df_temp %>% select(c(metab, name,cell_types))
+
+  ct_specific_metab[[i]] = gene_metab_df[1:10,'metab']$metab
+  i=i+1
+}
+
+all_hubs = list()
+i=1
+for (type in cell_types) {
+  df_temp = hub_df %>% arrange(-eval(as.symbol(type)))
+  gene_metab_df = df_temp %>% select(c(metab,name,as.symbol(type)))
+  ct_hubs = gene_metab_df[1:50,]
+  
+  ct_specific_vec = unlist(lapply(1:nrow(ct_hubs), function(k)ifelse(ct_hubs$metab[k] %in% ct_specific_metab[[i]], 1, 0)))
+  pan_ct_vec = unlist(lapply(1:nrow(ct_hubs), function(k)ifelse(ct_hubs$metab[k] %in% panct_metab, 1, 0)))
+  
+  ct_hubs = ct_hubs %>% mutate(ct_specific = ct_specific_vec, pan_ct = pan_ct_vec, ct = type)
+  colnames(ct_hubs)[3] = "count"
+  
+  all_hubs[[i]] = ct_hubs
+  
+  i=i+1
+}
+all_hubs_final = do.call(rbind, all_hubs)
+
+write_xlsx(x = all_hubs_final, path = paste0(path2,"hub_metab_by_CT_count_pan_and_CT_vec_updated_panCT.xlsx"))
+```
+
+
+

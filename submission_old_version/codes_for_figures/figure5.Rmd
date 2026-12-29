@@ -1,0 +1,325 @@
+---
+title: "KL scores Analysis"
+output: html_document
+date: "2025-03-26"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Figures 5A,B
+
+```{r}
+
+kl_val = 4 # change KL value here to get KL=2 and KL=4 plots
+
+{
+df = list()
+k=1
+for (ct in cell_types) {
+  temp = read.csv(paste0(path,"named_metab_fitting/kl_classification_res/roc_df_kl_",kl_val,"_ct_",ct,".csv"))
+  temp = temp %>% mutate(ct = ct)
+  df[[k]] = temp
+  k=k+1
+}
+
+df_all = data.frame(do.call(rbind, df))
+min_auc = sort(unique(df_all$AUC),decreasing = T)[2]
+
+selected_ct = unique((df_all %>% filter(AUC >= min_auc))$ct)
+
+selected_colors = as.character(brewer.pal(n=length(selected_ct),"Set2"))
+color_df = data.frame(ct = selected_ct, color = selected_colors[1:length(selected_ct)])
+
+color_choice <- function(color_df,ct){
+  if (ct %in% color_df$ct){
+  return(color_df$color[which(color_df$ct == ct)])
+  }else{ return("gray")}
+}
+
+color_vec = unlist(lapply(1:nrow(df_all), function(i)color_choice(ct = df_all$ct[i],color_df = color_df)))
+
+df_all = df_all %>% mutate(color = color_vec)
+
+bulk = read.csv(paste0(path,"named_metab_fitting/kl_classification_res/roc_df_kl_",kl_val,"_bulk",".csv"))
+bulk = bulk %>% mutate(ct = "Bulk",color = "red")
+
+df_all  = rbind(df_all, bulk)
+
+color_df <- data.frame(
+  name = c(selected_ct,"Bulk","Other"),
+  color = c(selected_colors[1:length(selected_ct)],"red","gray")
+)
+
+}
+
+{
+p1 = ggplot(data = df_all, aes(x=fpr, y= tpr, color = ct, group=ct,
+                              linewidth = ifelse(ct %in% union(selected_ct,c("Bulk","CT prop")), 1,0.25),
+                              alpha = ifelse(ct %in% union(selected_ct,c("Bulk","CT prop")), 1, 0.2))) + 
+  geom_line(alpha = 1) + 
+  theme_classic()+
+  theme(legend.position = "right",panel.border = element_rect(colour = "black", fill=NA, linewidth = 2),
+        axis.line = element_blank(),axis.text = element_blank(), axis.ticks = element_blank(),
+        legend.text = element_text(family = "Arial",size = 10)) + xlab("")+ylab("") + 
+  geom_abline(slope = 1,intercept = 0, linetype = "dashed",color = "black") +
+ scale_linewidth_identity() + scale_alpha_identity() + 
+   scale_color_manual(values = setNames(color_df$color, color_df$name))+
+  labs(color = "Type")
+
+
+p2 = ggplot(data = df_all, aes(x=fpr, y= tpr, color = ct, group=ct,
+                              linewidth = ifelse(ct %in% union(selected_ct,c("Bulk","CT prop")), 1,0.25),
+                              alpha = ifelse(ct %in% union(selected_ct,c("Bulk","CT prop")), 1, 0.2))) + 
+  geom_line(alpha = 1) + 
+  theme_classic()+
+  theme(legend.position = "none",panel.border = element_rect(colour = "black", fill=NA, linewidth = 2),
+        axis.line = element_blank(),axis.text = element_blank(), axis.ticks = element_blank(),
+        legend.text = element_text(family = "Arial",size = 10)) + xlab("")+ylab("") + 
+  geom_abline(slope = 1,intercept = 0, linetype = "dashed",color = "black") +
+ scale_linewidth_identity() + scale_alpha_identity() + 
+   scale_color_manual(values = setNames(color_df$color, color_df$name))
+
+
+ggsave(p1, filename = paste0(path4,"ROC_plot_legend_kl_",kl_val,".png"),height = 8, width = 8,dpi=1000)
+ggsave(p2, filename = paste0(path4,"ROC_plot_kl_",kl_val,".png"),height = 8, width = 8,dpi=1000)
+}
+```
+
+## Figures 5C,D
+
+```{r}
+df_confounders = read.csv(paste0(path,"named_metab_fitting/df_confounders_merged.csv"))
+metab_data = read.csv(paste0(path,"batch_corrected/saturate_metabolites/named_metab_saturated_1000.csv"))
+
+
+df = read_excel(paste0(path3,"accuracy_df_from_100_runs.xlsx"))
+
+df = df %>% filter(confounders < 0.6)
+colnames(df)[4:20] = cell_types
+colnames(df)[1] = "metab"
+
+metab_da = read_excel(paste0(path2,"metabDA.xlsx"))
+
+kl_val = 2 ## change kl value here to get plot for KL=4
+high_da_metabs = (metab_da %>% arrange(`KL2 vs rest`) %>% select(metab, `metabolite name`))[1:8,]
+
+## we make the names shorter for some metabolites to visually make them fit in the space
+if (kl_val == 2) {
+  high_da_metabs$`metabolite name`[1] = "Vitamin D3"
+  high_da_metabs$`metabolite name`[3] = "PC(36:2)"
+}else{
+  high_da_metabs$`metabolite name`[4] = "Ganglioside GM3"
+  high_da_metabs$`metabolite name`[5] = "PG(13:0/20:4)"
+}
+
+metab_selected = metab_data %>% select(high_da_metabs$metab) %>% mutate(KL = as.factor(ifelse(df_confounders$KL.score == kl_val,paste0("KL-",kl_val),"Rest")))
+
+metab_melt = melt(metab_selected,id.vars = "KL")
+colnames(metab_melt)[2] = "metab"
+metab_melt = merge(high_da_metabs, metab_melt,by = "metab")
+colnames(metab_melt)[2] = "name"
+
+if (kl_val == 2) {
+  metab_melt$KL <- factor(metab_melt$KL, levels = c("Rest","KL-2"))
+}else{
+  metab_melt$KL <- factor(metab_melt$KL, levels = c("Rest","KL-4"))
+}
+
+p = ggplot(data = metab_melt, aes(y = name, x = value, fill = KL)) + 
+  geom_boxplot(alpha=0.5)+
+  theme_classic() + scale_fill_brewer(palette = "Set1") + 
+  scale_fill_manual(values = c("Rest" = "#E41A1C", "KL-2" = "#4DAF4A")) +
+  theme(axis.text.x = element_blank(),
+        axis.text.y = element_text(family = "Arial",size = 40,color = "black"),
+        axis.title = element_blank(),
+        panel.border = element_rect(fill = NA,linewidth = 2),
+        legend.position = "none",
+        legend.text = element_text(family = "Arial",color = "black",size = 15),
+        legend.title = element_text(family = "Arial",color = "black",size = 15))
+
+# ggsave(plot = p,filename = paste0(path4,"KL_",kl_val,"_DA_metabolites.png"),width = 8,height = 8,dpi = 1000)
+
+ggsave(plot = p,filename = paste0(path4,"KL_",kl_val,"_DA_metabolites_top_DA.png"),width = 16,height = 8,dpi = 1000)
+```
+
+
+## Figure 5E
+
+```{r}
+display_venn <- function(x, ...){
+  library(VennDiagram)
+  grid.newpage()
+  venn_object <- venn.diagram(x, filename = NULL, ...)
+  grid.draw(venn_object)
+}
+
+
+df = read_excel(paste0(path3,"accuracy_df_from_100_runs.xlsx"))
+
+df = df %>% filter(confounders < 0.6)
+colnames(df)[4:20] = cell_types
+colnames(df)[1] = "metab"
+
+metab_da = read_excel(paste0(path2,"metabDA.xlsx"))
+
+set_da2 = metab_da$metab[metab_da$`KL2 vs rest` < 0.05]
+set_da4 = metab_da$metab[metab_da$`KL4 vs rest` < 0.05]
+
+set_kl = set_da4
+kl_val = 4
+{
+N= 1000
+k = length(set_kl)
+
+pval_list = list()
+predictable_list = list()
+intersect_list = list()
+intersect_set = list()
+
+j=1
+for (ct in cell_types) {
+  set_predict = (df %>% filter(.data[[ct]] >= 0.6))$metab
+  m = length(set_predict)
+  predictable_list[[j]] = m
+  
+  k_obs = length(intersect(set_kl,set_predict))
+  intersect_list[[j]] = k_obs
+  
+  intersect_set[[ct]] = intersect(set_kl,set_predict)
+  # print(k)
+  pval_list[[j]] = phyper(q = k_obs-1,m=m,n=N-m,k=k,lower.tail = F)
+  
+  
+
+# Chart
+# x = venn.diagram(
+#         x = list(set_predict,set_kl),
+#         category.names = c("Predictable" , "DA"),
+#         filename = paste0(path2,"venn_diagrams/ct_",ct,"_kl_",kl_val,".png"),
+#         disable.logging = TRUE, output = TRUE,show_intersect = FALSE,ext.text=FALSE,
+# 
+# # Output features
+# imagetype="png" ,
+# height = 1000 ,
+# width = 1000 ,
+# resolution = 100,
+# compression = "lzw",
+# 
+# # Circles
+# lwd = 2,
+# lty = 'blank',
+# fill = myCol[1:2],
+# 
+# # Numbers
+# cex = 5,
+# # fontface = "bold",
+# fontfamily = "Arial",
+# 
+# # # Set names
+# cat.cex = 0.01,
+# # cat.fontface = "bold",
+# # cat.default.pos = "outer",
+# cat.pos = c(-10, 10),
+# cat.dist = c(0.055, 0.055),
+# cat.fontfamily = "Arial",
+# # rotation = 1
+# )
+  
+  j=j+1
+}
+res = data.frame(ct = cell_types,pval = unlist(pval_list), predictable = unlist(predictable_list),da_metabs = k,intersection = unlist(intersect_list))
+
+res$pval_adjusted = p.adjust(p=res$pval,method = "BH")
+}
+
+intersection_count_df = data.frame(metab = names(table(unlist(intersect_set))), count = as.vector(table(unlist(intersect_set))))
+intersection_count_df = merge(df %>% select(metab,name),intersection_count_df, by = "metab")
+
+
+df_auc = list()
+k=1
+for (ct in cell_types) {
+  temp = read.csv(paste0(path,"named_metab_fitting/kl_classification_res/roc_df_kl_",kl_val,"_ct_",ct,".csv"))
+  temp = temp %>% mutate(ct = ct)
+  df_auc[[k]] = temp
+  k=k+1
+}
+
+
+df_auc = data.frame(do.call(rbind, df_auc)) %>% group_by(ct) %>% summarise(AUC = unique(AUC))
+res_all = merge(df_auc, res, by = "ct")
+write.csv(res_all, file = paste0(path2,"intersection_enrichment_test_kl_",kl_val,".csv"),row.names = F)
+write.csv(intersection_count_df, file = paste0(path2,"intersection_metab_counts_kl_",kl_val,".csv"),row.names = F)
+
+
+```
+
+
+## Supplementary Figure 4
+
+```{r}
+# all genes based
+df = list()
+i=1
+for (kl_val in c(2,4)) {
+  for (ct in cell_types) {
+    temp = read.csv(paste0(path_kl,"kl_classification_res_all_genes/roc_df_kl_",kl_val,"_ct_",ct,".csv"))
+    auc = unique(temp$AUC)
+    df[[i]] = data.frame('AUC'= auc,'CT'= ct,'KL' = kl_val)
+    i=i+1
+  }
+}
+df_all = do.call(rbind, df)
+colnames(df_all)[1] = "all_genes"
+
+# hub genes based
+df = list()
+i=1
+for (kl_val in c(2,4)) {
+  for (ct in cell_types) {
+    temp = read.csv(paste0(path_kl,"kl_classification_res/roc_df_kl_",kl_val,"_ct_",ct,".csv"))
+    auc = unique(temp$AUC)
+    df[[i]] = data.frame('AUC'= auc,'CT'= ct,'KL' = kl_val)
+    i=i+1
+  }
+}
+df_hub = do.call(rbind, df)
+colnames(df_hub)[1] = "hub_genes"
+
+df_combined = merge(df_all, df_hub, by = c("CT","KL"))
+
+p_kl2 = ggplot(data = df_combined %>% filter(KL == 2), aes(x = hub_genes,y = all_genes)) + 
+  geom_point(colour = "blue", size = 3)+
+  # geom_vline(xintercept = 0.7, colour = "gray")+
+  # geom_hline(yintercept = 0.7, colour = "gray")+
+  geom_abline(slope=1,intercept = 0, linetype = "dashed", colour = "red")+
+  xlim(0.4,0.8)+
+  ylim(0.4,0.8)+
+  xlab("Hub Genes Based") + ylab("All Genes Based")+
+  theme(axis.title = element_text(family = "Arial", size = 20),
+        axis.text = element_text(family = "Arial", size = 20),
+        title = element_text(family = "Arial", size = 20))+
+  geom_rect(aes(xmin = -Inf,xmax = 0.65, ymin = -Inf,ymax = 0.65), fill = "gray",alpha = 0.01)+
+  ggtitle("KL2 Classification") + 
+  theme_classic()
+
+p_kl4 = ggplot(data = df_combined %>% filter(KL == 4), aes(x = hub_genes,y = all_genes)) + 
+  geom_point(colour = "blue", size = 3)+
+  # geom_vline(xintercept = 0.7, colour = "gray")+
+  # geom_hline(yintercept = 0.7, colour = "gray")+
+  geom_abline(slope=1,intercept = 0, linetype = "dashed", colour = "red")+
+  xlim(0.4,0.75)+
+  ylim(0.4,0.75)+
+  xlab("Hub Genes Based") + ylab("All Genes Based")+
+  theme(axis.title = element_text(family = "Arial", size = 20),
+        axis.text = element_text(family = "Arial", size = 20),
+        title = element_text(family = "Arial", size = 20,hjust = 0.5))+
+  geom_rect(aes(xmin = -Inf,xmax = 0.65, ymin = -Inf,ymax = 0.65), fill = "gray",alpha = 0.01)+
+  ggtitle("KL4 Classification") + 
+  theme_classic()
+
+p = grid.arrange(p_kl4, p_kl2, nrow=1)
+ggsave(p, filename = paste0(path4, "all_genes_vs_hub_genes_auc_comparison.png"), width = 8, height = 4, dpi = 1000)
+```

@@ -1,0 +1,183 @@
+---
+title: "Metabolite-Cell-type Associations"
+output: html_document
+date: "2025-03-26"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, echo=FALSE, message=FALSE, warning=FALSE}
+library(dplyr)
+library(readxl)
+library(data.table)
+library(ggplot2)
+library(gridExtra)
+library(reshape2)
+# library(Radviz)
+library(ggrepel)
+
+library(httr)
+library(stringi)
+library( scales )
+
+library(rvest)
+library(xml2)
+library(tidyverse)
+library(RColorBrewer)
+
+```
+
+```{r, include = FALSE}
+path = "/storage/coda1/p-ssinha338/0/oabhishek3/MILES/"
+path2 = paste0(path,"paper_related_plots/metabolite_ct_associations/")
+path3 = paste0(path,"paper_related_plots/final_plots_v2/metabolite_ct/")
+meta_data = read.csv(paste0(path,"batch_corrected/rna_seq_processed/bmac_meta_data.csv"))
+cell_types = unique(meta_data$celltype)
+
+```
+
+## Figure 4A
+
+  1. rows = union of CT-specific metabolites (count = 1 and
+accuracy > `highthreshold`) as well as metabolites with count (col W) >= 4.
+  2. Columns = Cell types. 
+  3. Fill = Accuracy values.
+
+```{r}
+df = read_excel(paste0(path2,"accuracy_df_from_100_runs.xlsx"))
+
+df = df %>% filter(confounders < 0.65)
+colnames(df)[4:20] = cell_types
+colnames(df)[1] = "metab"
+metab_list_df = list()
+i=1
+for (ct in cell_types) {
+  
+  metab_list_df[[i]] = df %>% filter(.data[[ct]] >= 0.65) %>% filter(count == 1) %>% select(all_of(c("metab",cell_types)))
+  i=i+1
+}
+
+metab_list_df[[i]] = df %>% filter(count >= 4)%>% select(all_of(c("metab",cell_types)))
+
+whole_df = do.call(rbind, metab_list_df)
+
+whole_df_melt = melt(whole_df)
+whole_df_melt$value = ifelse(whole_df_melt$value <= 0.5, 0,whole_df_melt$value)
+whole_df_melt$order = seq(1,nrow(whole_df_melt))
+
+p = ggplot(data = whole_df_melt, aes(y= variable, x=fct_reorder(metab, as.integer(order)), fill = value)) + geom_tile()+
+  scale_fill_gradientn(
+    colors = c("white", "lightblue","blue", "darkblue", "black"),
+    values = c(0, 0.5, 0.65, 0.7, 0.8, 0.9, 1),
+    limits = c(0, 1)
+  ) +
+  theme_classic() +
+  theme(panel.grid = element_blank(), axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
+  xlab("Cell types") + ylab("Metabolites ID") + xlab("") + ylab("") +
+  theme(axis.text.x = element_blank(),
+        axis.text.y = element_text(size = 20,family = "Arial",colour = "black"),
+        axis.ticks.x = element_blank(), panel.border = element_rect(colour = "black", fill=NA, linewidth = 2),
+        legend.position = "bottom",legend.text = element_text(size = 8, family = "Arial"),legend.title = element_blank())
+
+ggsave(p,filename = paste0(path3,"metCTheatmap_with_legend.png"),width = 12,height = 9,dpi = 1000)
+
+```
+
+## Figure 4B,C
+
+```{r}
+cell_type_selected = c('Naive CD4+ T', 'Trans B cells', 'NK', 'NK','CD14 Mono','Plasma B','MSC')
+metab_ids = c('r.pos.1187', 'h.pos.1164', 'r.pos.1713', 'r.pos.1619','h.neg.756', 'h.pos.1456','r.pos.1050')
+metab_names = c('SM(d42:3)','L-(+)-ERGOTHIONEINE','TG(49:1)','TG(46:0)','Uridine','L-Glutathione (reduced)','Menaquinone 8')
+
+plots = list()
+
+for (j in seq(1, length(metab_ids))) {
+metab = metab_ids[j]
+ct_specific = cell_type_selected[j]
+
+df = list()
+k=1
+for (ct in cell_types) {
+  temp = read.csv(paste0(path,"paper_related_plots/metabolite_ct_associations/roc_res_100_runs_based/roc_df_",metab,"_ct_",ct,".csv"))
+  temp = temp %>% mutate(ct = ct)
+  df[[k]] = temp
+  k=k+1
+}
+
+df_all = data.frame(do.call(rbind, df))
+df_all = df_all %>% mutate(colour_col = ifelse(ct == ct_specific,"red","gray"), 
+                           alpha = ifelse(ct == ct_specific,1,0.8),
+                           linewidth =  ifelse(ct == ct_specific,0.7,0.5))
+
+p = ggplot(data = df_all, aes(x=fpr, y= tpr, group = ct)) + 
+  geom_line(aes(color = colour_col, alpha = alpha,linewidth = linewidth)) + theme_classic()+
+  scale_color_identity() + scale_alpha_identity()+ scale_linewidth_identity() + 
+  theme(legend.position = "none",panel.border = element_rect(colour = "black", fill=NA, linewidth = 2),
+        axis.line = element_blank(),axis.text = element_blank(), axis.ticks = element_blank()) + xlab("")+ylab("") + 
+  geom_abline(slope = 1,intercept = 0, linetype = "dashed",color = "blue")
+  
+
+ggsave(p, filename = paste0(path,"paper_related_plots/metabolite_ct_associations/roc_prc_plots/all_ct_ROC_ct_specific_metab_",metab_names[j],".png"),height = 8, width = 8,dpi=1000)
+}
+```
+
+
+## Figure 4D,E
+
+```{r}
+pan_ct_metab = c('h.pos.724','r.pos.851','h.pos.1414')
+pan_ct_names = c('Metformin','PE(0-38:5)','Histamine')
+
+## when we show all CT but only top 8 are colored rest are gray
+
+for (j in seq(1, length(pan_ct_metab))) {
+metab = pan_ct_metab[j]
+
+df = list()
+k=1
+for (ct in cell_types) {
+  temp = read.csv(paste0(path,"paper_related_plots/metabolite_ct_associations/roc_res_100_runs_based/roc_df_",metab,"_ct_",ct,".csv"))
+  temp = temp %>% mutate(ct = ct)
+  df[[k]] = temp
+  k=k+1
+}
+
+df_all = data.frame(do.call(rbind, df))
+min_auc = sort(unique(df_all$AUC),decreasing = T)[8]
+
+top8_ct = unique((df_all %>% filter(AUC >= min_auc))$ct)[1:8]
+colors = brewer.pal(n = 8, name = "Set2")
+color_df = data.frame(cell_type = top8_ct, color = colors)
+color_df[9,] = c("Rest","gray")
+color_vector = setNames(color_df$color, color_df$cell_type)
+
+
+df_all = df_all %>% mutate(colour_col = ifelse(ct%in% top8_ct, ct, "Rest"), 
+                           alpha = ifelse(ct %in% top8_ct,1,0.8),
+                           linewidth =  ifelse(ct %in% top8_ct,1.2,0.5))
+
+
+p = ggplot(data = df_all, aes(x=fpr, y= tpr, color = colour_col, group=ct)) + 
+ geom_line(aes(color = colour_col, alpha = alpha,linewidth = linewidth)) + theme_classic()+
+  scale_color_manual(
+    values = color_vector,
+    name = "ct"
+  )  + scale_alpha_identity()+ scale_linewidth_identity() + 
+  theme(panel.border = element_rect(colour = "black", fill=NA, linewidth = 2),
+        legend.position = "none",
+        legend.text = element_text(family = "Arial",size = 10),
+        axis.line = element_blank(),axis.text = element_blank(), axis.ticks = element_blank()) + xlab("")+ylab("") + 
+  geom_abline(slope = 1,intercept = 0, linetype = "dashed",color = "blue")
+  
+
+
+ggsave(p, filename = paste0(path3,"roc_prc_plots/ROC_pan_ct_metab_",pan_ct_names[j],".png"),height = 8, width = 8,dpi=1000)
+# ggsave(p, filename = paste0(path3,"roc_prc_plots/ROC_pan_ct_metab_with_legend_",pan_ct_names[j],".png"),height = 8, width = 8,dpi=1000)
+
+}
+```
+
+
